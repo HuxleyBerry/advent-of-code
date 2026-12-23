@@ -155,6 +155,27 @@ let find_non_obstruction_in_grid grid width height =
 
 let coordinates_to_int grid width (x,y) = y * width + x
 
+let check_if_setting_location_makes_neighbour_traces_unreachable grid width height (x, y) =
+  let is_unreachable (x, y) =
+    let is_direction_possible (dx, dy) = location_in_bounds width height (x + dx, y + dy) &&
+    (let neighbour_type = grid.(y + dy).(x + dx) in neighbour_type = Damaged || 
+    (neighbour_type <> Obstruction && List.exists (fun (tx, ty) -> (x + dx + tx, y + dy + ty) = (x, y)) (get_trace_outputs neighbour_type)))
+    in
+    let possible_direction_count = List.fold_left (fun acc dir -> acc + (if is_direction_possible dir then 1 else 0)) 0 directions in
+    possible_direction_count < 2
+  in
+  let directions_to_check = List.filter (
+    fun (dx, dy) -> location_in_bounds width height (x + dx, y + dy) && grid.(y + dy).(x + dx) = Damaged && (not (List.mem (dx, dy) (get_trace_outputs grid.(y).(x))))
+  ) directions
+  in
+  let res = 
+  List.exists (fun (dx, dy) -> is_unreachable (x + dx, y + dy)) directions_to_check in
+  (* if res then (let (ux, uy) = List.find (fun (dx, dy) -> is_unreachable (x + dx, y + dy)) directions_to_check in 
+    Printf.printf "(%i, %i) made (%i, %i) unreachable \n" x y (x + ux) (y + uy);
+    print_cell grid.(y + uy).(x + ux)); *)
+  res
+
+
 let part2 grid =
   let height = Array.length grid in
   let width = Array.length grid.(0) in
@@ -194,7 +215,12 @@ let part2 grid =
           | Some (prev_x, prev_y) ->
             let (dx, dy) = List.find (fun (tx, ty) -> (x + tx, y + ty) <> (prev_x, prev_y)) (get_trace_outputs trace_type) in
             grid.(y).(x) <- trace_type;
-            if backtrack (x + dx, y + dy) (Some (x, y)) initial_pos (repaired_count + 1) amount_to_repair updated_visited then
+            if check_if_setting_location_makes_neighbour_traces_unreachable grid width height (x, y) then begin
+              grid.(y).(x) <- Damaged; 
+              (* Printf.printf "(%i, %i) %i %i\n" x y repaired_count amount_to_repair; 
+              print_cell trace_type; print_grid grid width height; raise (Failure "no");false) *)
+              iter_possible_trace_types rest
+            end else if backtrack (x + dx, y + dy) (Some (x, y)) initial_pos (repaired_count + 1) amount_to_repair updated_visited then
               true
             else begin
               grid.(y).(x) <- Damaged; iter_possible_trace_types rest end
