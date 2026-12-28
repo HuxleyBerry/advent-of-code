@@ -115,7 +115,7 @@ module PositionSet = Set.Make(struct
   let compare = compare
 end)
 
-let get_cost grid dimension get_move_cost get_neighbours heuristic start_pos end_pos =
+let get_cost grid dimension get_neighbours_with_costs heuristic start_pos end_pos =
   let rec a_star pq pq_size visited =
     if PriorityQueue.is_empty pq then None else
     let (pos, cost), _ = PriorityQueue.peek pq in
@@ -126,17 +126,17 @@ let get_cost grid dimension get_move_cost get_neighbours heuristic start_pos end
       let rec iter_directions remaining_neighbours curr_pq curr_pq_size =
         match Seq.uncons remaining_neighbours with
         | None -> curr_pq, curr_pq_size
-        | Some (new_pos, rem_neighbours) ->
-          let move_cost = get_move_cost pos new_pos in
-            let cost_to_new_pos = cost + move_cost in
-            iter_directions rem_neighbours (PriorityQueue.insert curr_pq curr_pq_size (heuristic new_pos end_pos + cost_to_new_pos) (new_pos, cost_to_new_pos)) (curr_pq_size + 1)
+        | Some ((new_pos, move_cost), rem_neighbours) ->
+          let cost_to_new_pos = cost + move_cost in
+          iter_directions rem_neighbours (PriorityQueue.insert curr_pq curr_pq_size (heuristic new_pos end_pos + cost_to_new_pos) (new_pos, cost_to_new_pos)) (curr_pq_size + 1)
       in 
-      let new_pq, new_pq_size = iter_directions (get_neighbours pos end_pos) (PriorityQueue.pop pq pq_size) (pq_size - 1)
+      let neigh = (get_neighbours_with_costs pos end_pos) in
+      let new_pq, new_pq_size = iter_directions neigh (PriorityQueue.pop pq pq_size) (pq_size - 1)
     in a_star new_pq new_pq_size updated_visited
 
   in a_star (PriorityQueue.insert PriorityQueue.Empty 0 0 (start_pos, 0)) 1 (PositionSet.empty)
 
-let get_cost_all_directions grid dimension get_move_cost get_neighbours heuristic is_grid_mundane =
+let get_cost_all_directions grid dimension get_neighbours_with_costs heuristic is_grid_mundane =
   let half_width = (dimension - 1)/2 in
   let edge_centers = if is_grid_mundane then
     List.map (fun (dx, dy) -> {x = half_width + dx * half_width; y = half_width + dy * half_width; edge = None}) directions 
@@ -145,8 +145,13 @@ let get_cost_all_directions grid dimension get_move_cost get_neighbours heuristi
   in
   List.map (
     fun start_pos -> 
-      List.map (fun end_pos -> if start_pos = end_pos then Some 0 else get_cost grid dimension get_move_cost get_neighbours heuristic start_pos end_pos) edge_centers
+      List.map (fun end_pos -> if start_pos = end_pos then Some 0 else get_cost grid dimension get_neighbours_with_costs heuristic start_pos end_pos) edge_centers
     ) edge_centers
+
+let get_cost_from_edge_to_edge computed_costs start_edge end_edge =
+  let costs_from_start_edge, _ = List.find (fun (cost_list, dir) -> dir = start_edge) (List.combine computed_costs directions) in
+  let cost, _ = List.find (fun (cost, dir) -> dir = end_edge) (List.combine costs_from_start_edge directions) in
+  cost
 
 let print_all_directions_costs costs =
   let direction_names = [ "right"; "left"; "down"; "up" ] in
@@ -166,33 +171,57 @@ let is_pos_in_bounds dimension (x, y) = 0 <= x && 0 <= y && x < dimension && y <
 let basic_heuristic pos end_pos = abs (end_pos.x - pos.x) + abs (end_pos.y - pos.y)
 
 let part1 room_data starter_room =
-  print_endline @@ String.make 1 starter_room;
   let (starter_recursive, starter_mundane) = CharMap.find starter_room room_data in
   let room_dimension = Array.length starter_recursive in
-  let starter_grid_all_mundane_costs = get_cost_all_directions starter_mundane room_dimension 
-    (fun pos new_pos -> 1)
-    (fun pos end_pos -> Seq.map (fun (dx, dy) -> { x = pos.x + dx; y = pos.y + dy; edge = None}) (List.to_seq directions) |> 
-      Seq.filter (fun pos -> is_pos_in_bounds room_dimension (pos.x, pos.y) && starter_mundane.(pos.y).(pos.x) = Space))
-    basic_heuristic true
-  in
-  print_all_directions_costs starter_grid_all_mundane_costs;
-  (* let all_direction_costs_all_rooms = Seq.map (
+  let all_direction_costs_all_rooms_mundane = Seq.map (
     fun (room_name, (_, mundane_grid)) -> 
     let all_direction_cost = get_cost_all_directions mundane_grid room_dimension 
-    (fun (x, y) (dx, dy) -> let (nx, ny) = (x + dx, y + dy) in if not (is_pos_in_bounds room_dimension (nx, ny)) || starter_mundane.(ny).(nx) = Wall then None else Some 1)
-    basic_heuristic
+    (fun pos end_pos -> Seq.map (fun (dx, dy) -> { x = pos.x + dx; y = pos.y + dy; edge = None}) (List.to_seq directions) |> 
+      Seq.filter (fun pos -> is_pos_in_bounds room_dimension (pos.x, pos.y) && mundane_grid.(pos.y).(pos.x) = Space) |>
+      Seq.map (fun pos -> (pos, 1)))
+    basic_heuristic true
     in (room_name, all_direction_cost)
-    ) (CharMap.to_seq room_data) |> CharMap.of_seq *)
-  (* in
-  let all_direction_cost = get_cost_all_directions starter_recursive room_dimension 
-    (fun (x, y) (dx, dy) -> 
-      let (nx, ny) = (x + dx, y + dy) in 
-      if not (is_pos_in_bounds room_dimension (nx, ny)) || 
-        let direction_costs_in_subgrid = CharMap.find (starter_recursive.(y).(x)) all_direction_costs_all_rooms in
-        starter_mundane.(ny).(nx) = Wall then None else Some 1) 
-  
-  in print_all_directions_costs all_direction_costs; *)
-  1
+    ) (CharMap.to_seq room_data) |> CharMap.of_seq
+  in
+  let costs_after_recursive_expansion = Seq.fold_left (
+    fun all_directions_costs expansion_count ->
+      let minimum_cost_from_edge_to_edge = CharMap.fold (fun room_name costs_list acc -> 
+      List.fold_left (fun acc costs_sublist -> List.fold_left (fun acc cost -> match cost with
+          | None -> acc
+          | Some c -> if c = 0 then acc else min c acc
+        ) acc costs_sublist) acc costs_list
+      ) all_directions_costs max_int in
+      Seq.map (
+        fun (room_name, (recursive_grid, _)) ->
+          let direction_costs_specific_grid = get_cost_all_directions recursive_grid room_dimension 
+          (fun pos end_pos -> 
+            let direction_costs_in_subgrid = CharMap.find (recursive_grid.(pos.y).(pos.x)) all_directions_costs in
+            if pos.x = end_pos.x && pos.y = end_pos.y then
+              let cost_to_correct_edge = get_cost_from_edge_to_edge direction_costs_in_subgrid (Option.get pos.edge) (Option.get end_pos.edge) in
+              match cost_to_correct_edge with
+              | None -> Seq.empty
+              | Some cost -> Seq.return (end_pos, cost)
+            else
+              let possible_directions_with_costs = List.to_seq directions |> Seq.filter (fun (dx, dy) -> 
+                (dx, dy) <> Option.get pos.edge &&
+                is_pos_in_bounds room_dimension (pos.x + dx, pos.y + dy)) |>
+                Seq.map (fun (dx, dy) ->
+                let cost = get_cost_from_edge_to_edge direction_costs_in_subgrid (Option.get pos.edge) (dx, dy) in
+                ((dx, dy), cost)
+                ) |>
+                Seq.filter (fun (dir, cost) -> Option.is_some cost)
+                
+              (* The +1 below is to account for travelling from one square to another *)
+              in Seq.map (fun ((dx, dy), cost) -> ({ x = pos.x + dx; y = pos.y + dy; edge = Some (-dx, -dy)}, 1 + Option.get cost)) possible_directions_with_costs)
+          (fun pos target_pos ->
+            (abs (target_pos.x - pos.x) + abs (target_pos.y - pos.y)) * minimum_cost_from_edge_to_edge
+            )
+          false
+          in (room_name, direction_costs_specific_grid)
+      ) (CharMap.to_seq room_data) |> CharMap.of_seq
+  ) all_direction_costs_all_rooms_mundane (Seq.init 9 Fun.id)
+  in
+  get_cost_from_edge_to_edge (CharMap.find 'T' costs_after_recursive_expansion) (-1, 0) (1, 0) |> Option.get
 
 let () =
   let parse ic =
